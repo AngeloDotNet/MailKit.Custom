@@ -3,11 +3,11 @@ name: Publish on NuGet
 on:
   push:
     branches: [ master ]
-    paths: [ 'src/**' ]
+    paths: [ 'src/**', 'tests/**' ]
   workflow_dispatch:
 
 env:
-  NET_VERSION: '7.x'
+  NET_VERSION: '10.0.x'
   PROJECT_NAME: src/MailKit.Custom
   PROJECT_FILE: MailKit.Custom.csproj
   
@@ -15,36 +15,38 @@ jobs:
   build:
     name: Publish on GitHub
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout
-      uses: actions/checkout@v3
+      uses: actions/checkout@v7
       with:
         fetch-depth: 0
         
     - name: Setup .NET Core SDK ${{ env.NET_VERSION }}
-      uses: actions/setup-dotnet@v3
+      uses: actions/setup-dotnet@v6
       with:
         dotnet-version: ${{ env.NET_VERSION }}
         
     - name: Nerdbank.GitVersioning 
-      uses: dotnet/nbgv@v0.4
+      uses: dotnet/nbgv@v0.5.2
       id: nbgv
       with:        
         path: ${{ env.PROJECT_NAME }}
         
+    - name: Test
+      run: dotnet test --solution MailKit.Custom.sln -c Release
+      
     - name: Package
       run: dotnet pack -c Release -o . '${{ env.PROJECT_NAME }}/${{ env.PROJECT_FILE }}'
 
     - name: Publish on NuGet
-      run: dotnet nuget push *.nupkg -k ${{ secrets.NUGET_API_KEY }} -s https://nuget.aepservice.it/repository/repository-nuget
+      # run: dotnet nuget push *.nupkg -k ${{ secrets.NUGET_API_KEY }} -s http://nuget.aepserver.it/v3/index.json --allow-insecure-connections --skip-duplicate
+      run: dotnet nuget push *.nupkg -k ${{ secrets.NUGET_API_KEY }} -s http://nuget.aepserver.it/v3/index.json --allow-insecure-connections --no-symbols --skip-duplicate
       
     - name: Create release
-      uses: actions/create-release@v1
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-          tag_name: v${{ steps.nbgv.outputs.NuGetPackageVersion }}
-          release_name: ver. ${{ steps.nbgv.outputs.NuGetPackageVersion }}
-          draft: false
-          prerelease: false
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        VERSION: ${{ steps.nbgv.outputs.NuGetPackageVersion }}
+      run: gh release create "v$VERSION" --title "ver. $VERSION" --notes "" --target "$GITHUB_SHA"
