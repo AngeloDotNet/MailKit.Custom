@@ -1,123 +1,120 @@
-﻿using MailKit.Custom.InputModels;
+using MailKit.Custom.Models;
+using MailKit.Custom.Options;
+using MailKit.Custom.Services.Interfaces;
 using MailKit.Net.Smtp;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using MimeKit;
 
-namespace MailKit.Custom.Services;
-public class MailKitEmailSender : IEmailSenderService
+namespace MailKit.Custom.Services
 {
-    private readonly ILogger<MailKitEmailSender> logger;
-
-    public MailKitEmailSender(ILogger<MailKitEmailSender> logger)
+    /// <summary><see cref="IEmailSender"/> implementation based on MailKit.</summary>
+    /// <param name="clientFactory">Creates the SMTP client used for each message.</param>
+    /// <param name="options">SMTP server settings.</param>
+    /// <param name="logger">Logger.</param>
+    public sealed partial class MailKitEmailSender(
+        ISmtpClientFactory clientFactory,
+        IOptions<SmtpOptions> options,
+        ILogger<MailKitEmailSender> logger) : IEmailSender
     {
-        this.logger = logger;
-    }
-
-    public async Task SendEmailAsync(InputMailSender model)
-    {
-        try
+        /// <inheritdoc />
+        public async Task SendAsync(EmailMessage message, CancellationToken cancellationToken = default)
         {
-            var options = model.mailOptions;
-            using SmtpClient client = new();
+            ArgumentNullException.ThrowIfNull(message);
 
-            //Connessione al server di posta, indicando HOST, PORT e SECURITY
-            await client.ConnectAsync(options.Host, options.Port, options.Security);
+            var settings = options.Value;
 
-            //Server di posta richiede l'autenticazione tramite username e password
-            if (!string.IsNullOrEmpty(options.Username))
+            // Built before connecting, so that an invalid message never reaches the server.
+            using var mimeMessage = CreateMimeMessage(message, settings.DefaultFrom);
+            using var client = clientFactory.Create();
+            client.Timeout = (int)settings.Timeout.TotalMilliseconds;
+
+            await client.ConnectAsync(settings.Host, settings.Port, settings.Security, cancellationToken).ConfigureAwait(false);
+
+            if (!string.IsNullOrEmpty(settings.Username))
             {
-                await client.AuthenticateAsync(options.Username, options.Password);
+                await client.AuthenticateAsync(settings.Username, settings.Password ?? string.Empty, cancellationToken).ConfigureAwait(false);
             }
 
-            MimeMessage message = new();
+            await client.SendAsync(mimeMessage, cancellationToken).ConfigureAwait(false);
+            LogSent(mimeMessage.MessageId);
 
-            //Imposto il formato del mittente
-            if (!string.IsNullOrEmpty(model.mailExtender.MittenteNominativo))
+            await DisconnectAsync(client).ConfigureAwait(false);
+        }
+
+        // The message has already been accepted: an error here must not make the caller send it again.
+        private async Task DisconnectAsync(ISmtpClient client)
+        {
+            try
             {
-                message.From.Add(MailboxAddress.Parse($"{model.mailExtender.MittenteNominativo} <{model.mailExtender.MittenteEmail}>"));
+                await client.DisconnectAsync(true, CancellationToken.None).ConfigureAwait(false);
             }
-            else
+            catch (Exception ex)
             {
-                message.From.Add(MailboxAddress.Parse(model.Mittente));
+                LogDisconnectFailed(ex);
+            }
+        }
+
+        private static MimeMessage CreateMimeMessage(EmailMessage message, EmailAddress? defaultFrom)
+        {
+            var from = message.From ?? defaultFrom
+                ?? throw new ArgumentException("No sender: set From or SmtpOptions.DefaultFrom.", nameof(message));
+
+            if (message.To.Count + message.Cc.Count + message.Bcc.Count == 0)
+            {
+                throw new ArgumentException("At least one recipient is required.", nameof(message));
             }
 
-            //Imposto il formato del destinatario
-            if (!string.IsNullOrEmpty(model.mailExtender.DestinatarioNominativo))
-            {
-                message.To.Add(MailboxAddress.Parse($"{model.mailExtender.DestinatarioNominativo} <{model.mailExtender.DestinatarioEmail}>"));
-            }
-            else
-            {
-                message.From.Add(MailboxAddress.Parse(model.Destinatario));
-            }
+            var mimeMessage = new MimeMessage();
+            mimeMessage.From.Add(ToMailbox(from));
+            mimeMessage.To.AddRange(message.To.Select(ToMailbox));
+            mimeMessage.Cc.AddRange(message.Cc.Select(ToMailbox));
+            mimeMessage.Bcc.AddRange(message.Bcc.Select(ToMailbox));
+            mimeMessage.ReplyTo.AddRange(message.ReplyTo.Select(ToMailbox));
+            mimeMessage.Subject = message.Subject;
+            mimeMessage.Body = CreateBody(message);
 
-            message.Subject = model.Oggetto;
+            return mimeMessage;
+        }
 
+        private static MailboxAddress ToMailbox(EmailAddress address)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(address.Address);
+
+            return new MailboxAddress(address.Name, address.Address);
+        }
+
+        private static MimeEntity CreateBody(EmailMessage message)
+        {
             var builder = new BodyBuilder();
 
-            //Allegato/i
-            var allegato = model.mailExtender.Allegato;
-            var allegati = model.mailExtender.Allegati;
-
-            if (allegati.Count > 0)
+            if (message.IsHtml)
             {
-                if (allegati != null)
-                {
-                    byte[] fileBytes;
-
-                    foreach (var file in allegati)
-                    {
-                        if (file.Length > 0)
-                        {
-                            using (var ms = new MemoryStream())
-                            {
-                                file.CopyTo(ms);
-                                fileBytes = ms.ToArray();
-                            }
-
-                            builder.Attachments.Add(file.FileName, fileBytes, ContentType.Parse(file.ContentType));
-                        }
-                    }
-                }
+                builder.HtmlBody = message.Body;
             }
             else
             {
-                if (allegato != null)
+                builder.TextBody = message.Body;
+            }
+
+            foreach (var attachment in message.Attachments)
+            {
+                if (!ContentType.TryParse(attachment.ContentType ?? string.Empty, out var contentType))
                 {
-                    byte[] fileBytes;
-
-                    if (allegato.Length > 0)
-                    {
-                        using (var ms = new MemoryStream())
-                        {
-                            allegato.CopyTo(ms);
-                            fileBytes = ms.ToArray();
-                        }
-
-                        builder.Attachments.Add(allegato.FileName, fileBytes, ContentType.Parse(allegato.ContentType));
-                    }
+                    contentType = new ContentType("application", "octet-stream");
                 }
+
+                builder.Attachments.Add(attachment.FileName, attachment.Content.ToArray(), contentType);
             }
 
-            if (!model.FormatoHtml)
-            {
-                //Formato TESTO
-                builder.TextBody = model.Messaggio;
-            }
-            else
-            {
-                //Formato HTML
-                builder.HtmlBody = model.Messaggio;
-            }
-
-            message.Body = builder.ToMessageBody();
-
-            await client.SendAsync(message);
-            await client.DisconnectAsync(true);
+            return builder.ToMessageBody();
         }
-        catch (Exception ex)
-        {
-            throw new Exception(ex.Message);
-        }
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Email {MessageId} sent.")]
+        private partial void LogSent(string? messageId);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Email sent, but disconnecting from the SMTP server failed.")]
+        private partial void LogDisconnectFailed(Exception exception);
     }
 }
+
