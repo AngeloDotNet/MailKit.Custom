@@ -1,6 +1,21 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/AngeloDotNet/MailKit.Custom/master/Toolkit.png" alt="MailKit Custom" width="128" height="128">
+</p>
+
 # MailKit Custom
 
+[![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/download/dotnet/10.0)
+[![License](https://img.shields.io/github/license/AngeloDotNet/MailKit.Custom)](https://github.com/AngeloDotNet/MailKit.Custom/blob/master/LICENSE)
+
 A small .NET 10 library to send email with [MailKit](https://github.com/jstedfast/MailKit), configured through the Options pattern and dependency injection.
+
+## Features
+
+- Registration with one call, from configuration or from code
+- Settings validated at startup
+- Plain text or HTML messages, with `Cc`, `Bcc`, `ReplyTo` and attachments
+- Default sender for messages without `From`
+- Original MailKit exceptions, with no automatic retries
 
 
 ## Installation
@@ -56,7 +71,7 @@ Invalid settings stop the application at startup.
 ```csharp
 using MailKit.Custom.DependencyInjection;
 using MailKit.Custom.Models;
-using MailKit.Custom.Services;
+using MailKit.Custom.Services.Interfaces;
 
 var builder = WebApplication.CreateBuilder(args);
 
